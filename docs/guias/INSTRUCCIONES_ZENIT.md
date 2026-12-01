@@ -1,5 +1,23 @@
 # Manual de Operación y Referencia Local de ZENIT
 
+## Precios para demostrar cotizaciones
+
+Los 50 productos del catálogo cuentan con precios ficticios de compra en MXN,
+guardados en centavos en `catalogo_precios`. La fuente
+`origen_precio = demostracion_ficticio` identifica estos datos; las cotizaciones
+que los utilicen muestran que son de demostración. Los impuestos y lotes de
+este catálogo son parámetros de prueba, no condiciones de un proveedor.
+
+Para reproducir la carga, después de cargar el inventario y desde `OpenJarvis/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m data.cargar_precios_demo
+```
+
+La carga completa precios ausentes o no positivos y conserva precios válidos
+existentes. Si se regenera la base con el generador de datos, volver a ejecutar
+este comando. Los importes editables están en `data/cargar_precios_demo.py`.
+
 > **Actualización de entrenamiento, 23 de noviembre:** seguir
 > [Entrenamiento validado](./ENTRENAMIENTO_VALIDADO.md) para el flujo vigente de
 > ajuste, validación, evaluación y activación de candidatas. Los checkpoints
@@ -44,7 +62,7 @@ Para usar el chat principal del **Agente ZENIT** 100% local (sin API keys ni cr�
 ```powershell
 ollama pull qwen2.5:3b
 ```
-*(El agente usa Ollama únicamente para orquestar consultas de solo lectura en SQLite y disparar el TFT local; nunca reemplaza al TFT ni aprueba órdenes automáticamente.)*
+*(El agente usa Ollama para interpretar consultas y entradas de inventario mediante funciones controladas; nunca ejecuta SQL generado por el modelo, reemplaza al TFT ni aprueba órdenes automáticamente.)*
 
 ---
 
@@ -112,6 +130,76 @@ npm run dev
 La aplicación abrirá automáticamente en: `http://localhost:5173/zenit`
 
 ---
+
+## Registro de inventario por lotes
+
+En Inventario hay dos formularios separados, ambos con filas para hasta 200 medicamentos:
+
+- **Sumar existencias**: selecciona cada medicamento del catálogo e indica la cantidad recibida. Muestra sus existencias actuales y presentación. No admite productos nuevos ni cambia precios o refrigeración.
+- **Registrar medicamentos nuevos**: introduce nombre, cantidad inicial, precio, presentación y refrigeración. Rechaza medicamentos ya existentes y te indica que uses Sumar existencias. Los acentos, mayúsculas y espacios se normalizan al comparar nombres.
+
+Ambos formularios validan automáticamente al guardar y muestran SweetAlert de éxito o error. No hay un botón de revisión previa. La separación también se valida en el servidor, evitando crear medicamentos desde una operación de suma.
+
+También puedes pedir el registro directamente en el chat: `Agrega 20 cajas de Loratadina` o `Agrega 10 cajas de Losartan 50 mg, precio $200, no refrigerado`. El agente valida los datos, registra el movimiento y devuelve las nuevas existencias sin abrir el formulario. Si falta precio, presentación o refrigeración de un producto nuevo, o el nombre es ambiguo, no aplica cambios y solicita la instrucción completa corregida. Las peticiones de formato libre requieren Ollama; los ejemplos estructurados se interpretan localmente. Los movimientos se identifican como `Empleado por chat`, sin atribuirlos a una identidad autenticada. Cada mensaje de registro enviado desde la web tiene un identificador para evitar duplicarlo al reintentar la misma operación.
+
+El flujo es **elegir el formulario → llenar filas y responsable → guardar el lote completo**. Los nombres ambiguos y las filas duplicadas deben corregirse antes de guardar. Los precios son de compra, en MXN por unidad de inventario; no se convierten cajas a tabletas. En Sumar existencias se conserva el precio registrado. El tratamiento de IVA de productos nuevos queda pendiente de definición y se advierte en las cotizaciones.
+
+El formulario muestra solo la fecha local actual en un campo gris deshabilitado, sin foco ni edición. Internamente conserva una referencia con hora para distinguir entregas del mismo día. Indica el responsable para registrar el movimiento. El nombre del responsable es un dato de trazabilidad, no una autenticación de usuario. El registro es una sola transacción: un error no deja el lote aplicado parcialmente. Reintentar el mismo lote no vuelve a sumar existencias. Para otra entrega, abre un nuevo formulario.
+
+Los movimientos y productos nuevos se guardan en el inventario operativo sin alterar el CSV ni las ventas históricas de entrenamiento. Los productos nuevos aparecen en el inventario y las consultas, pero no reciben predicciones inventadas. Las predicciones anteriores de productos con existencias modificadas dejan de mostrarse hasta integrar sus movimientos en el flujo predictivo; las sugerencias pendientes asociadas quedan obsoletas.
+
+Después de actualizar el código, instala las dependencias de `OpenJarvis/requirements.txt` y reinicia tu backend para habilitar estos endpoints:
+
+- `POST /api/zenit/importaciones/preparar`: prepara filas o texto.
+- `POST /api/zenit/importaciones/archivo`: extrae y prepara un documento.
+- `POST /api/zenit/importaciones/{id}/aplicar`: registra el lote revisado.
+
+## Análisis de cobertura, sugerencias y cotizaciones
+
+ZENIT utiliza la base de prueba. No registra ventas, no implementa un punto de venta y no se conecta a una farmacia real. Las nuevas tablas se crean al iniciar las operaciones con el backend actualizado; no se modifica el CSV de entrenamiento ni se sustituye el checkpoint TFT.
+
+**Inventario** muestra la cobertura estimada por medicamento. **Sugerencias** incluye un análisis de existencias actuales, consumo diario estimado, cobertura y stock esperado en siete días. **Actualizar sugerencias** propone cantidades para cubrir diez días, redondeadas al lote mínimo y ordenadas por Kraljic y cobertura. También puedes generar ese análisis mediante el agente. Cada sugerencia sigue requiriendo aprobación humana individual.
+
+La cobertura usa las últimas catorce observaciones de ventas disponibles con stock positivo. Se requieren al menos siete observaciones históricas y tres con stock disponible, además de consumo positivo. Si no hay datos suficientes, no se inventan demanda, cobertura, cantidades ni probabilidades. Las entradas actualizan el escenario de cobertura; no se presentan como un nuevo entrenamiento del TFT. Si las entradas son posteriores al historial, se advierte que el escenario supone mantener el consumo histórico. La probabilidad TFT permanece vinculada a su corte histórico y se oculta para productos con stock modificado.
+
+Solo las órdenes **emitidas** se descuentan como mercancía en tránsito. Aprobar una sugerencia no emite pedidos ni modifica stock. Repetir un análisis sin cambios conserva las órdenes y sus aprobaciones. Cuando el inventario invalida una sugerencia, se marca obsoleta; el servidor bloquea la aprobación de sugerencias de cobertura desactualizadas.
+
+En **Cotizaciones** puedes cotizar el reabasto calculado o seleccionar medicamentos y cantidades específicas, aunque no tengan una alerta de desabasto. El presupuesto máximo es opcional; un presupuesto de cero no financia partidas. Los importes se calculan en centavos y el IVA se redondea por partida. Las partidas sin precio o que exceden el presupuesto se muestran excluidas con su motivo. Los precios de demostración y el IVA pendiente se identifican; los proveedores no registrados aparecen como no asignados.
+
+Las cotizaciones con partidas se guardan con folio `ZEN-000001`, sin alterar existencias ni crear pedidos. Son instantáneas: cambiar un precio posteriormente no modifica una cotización guardada. Repetir exactamente la misma cotización conserva su folio mientras esté pendiente. Si ya se aceptó o rechazó, una nueva solicitud crea otro folio pendiente y conserva la decisión anterior. La web permite abrir las últimas treinta cotizaciones, consultar su estado y descargar el detalle en PDF. El PDF indica si sigue pendiente o si fue aceptada o rechazada. El generador CSV también está disponible como función interna y protege las celdas de texto contra fórmulas.
+
+Toda cotización generada por el chat o por el formulario entra automáticamente a **Sugerencias → Cotizaciones por revisar**. El formulario abre Sugerencias al guardarla; el agente informa que quedó pendiente. Se pueden desplegar las partidas, revisar precios, IVA, exclusiones y total, y pulsar **Aceptar** o **Rechazar**. Solo puede decidirse una vez; decisiones simultáneas no sobrescriben la primera. Una cotización sin partidas con importe válido permite rechazo pero no aceptación. La decisión y su fecha quedan guardadas y visibles en el historial y el CSV; no emiten pedidos, generan ventas ni cambian stock. El conteo de Sugerencias incluye órdenes pendientes y cotizaciones pendientes. Las cotizaciones anteriores a esta actualización se conservan y quedan pendientes de revisión.
+
+El folio `ZEN-000001` usa una única secuencia para chat y formulario, asignada en el momento de guardar. Si una cotización manual conserva `ZEN-000002` y después el chat genera `ZEN-000005`, ambos números pertenecen al mismo historial; la próxima cotización nueva recibe el siguiente folio disponible sin importar dónde se solicite. Una propuesta pendiente idéntica reutiliza su folio, tal como se explica arriba.
+
+Para cotizar no hace falta escribir el nombre completo: se admiten nombres parciales, diferencias de acentos y mayúsculas y pequeñas erratas, siempre que exista una coincidencia clara. Por ejemplo, `Losartan`, `Losartn` o `glargina` pueden resolverse al nombre del catálogo. El resultado muestra el nombre resuelto. Si hay varias opciones, el agente las lista y no guarda la cotización hasta que se especifique la dosis o variante junto al nombre. Una dosis indicada nunca se sustituye automáticamente por otra. Esta búsqueda flexible se aplica a cotizaciones; los formularios de suma siguen seleccionando productos existentes.
+
+Una cotización sin cantidad, como `Cotiza insulina`, nunca se convierte en una cotización de todo el inventario: muestra solo sus variantes o pregunta cuántas unidades se necesitan. La cotización general por chat requiere una petición explícita como `Cotiza el reabasto`.
+
+También se acepta `Realiza una cotización de los medicamentos con un presupuesto de $10,000`: se interpreta como una cotización del reabasto sugerido sujeta a ese límite, no como el nombre de un medicamento. Los montos pueden llevar separador de miles y hasta dos decimales. Si se menciona un medicamento concreto, el agente conserva la búsqueda de ese producto y su cantidad; no amplía la cotización al catálogo completo.
+
+El intérprete separa la solicitud del nombre del medicamento y acepta artículos redundantes antes de la cantidad, por ejemplo `Realiza una cotización de un 10 cajas de Insulina NPH`, interpretado como diez unidades del producto Insulina NPH.
+
+Ejemplos para el agente, resueltos con funciones controladas sin necesitar Ollama para estas formas explícitas:
+
+- `¿Qué medicamentos debo comprar?`
+- `Analiza la cobertura actual del inventario`.
+- `Dame el precio de Loratadina`.
+- `Cotiza 20 cajas de Loratadina y 10 cajas de Paracetamol`.
+- `Cotiza el reabasto con presupuesto de $5000`.
+- `Muéstrame el historial de cotizaciones`.
+- `Muestra el historial de entradas de Loratadina`.
+
+Las consultas anteriores conviven con las restricciones de dominio: no se publica prosa libre del modelo ni se ejecuta SQL generado por él. El historial de entradas es diferente del historial de ventas de la base de prueba.
+
+Endpoints añadidos:
+
+- `POST /api/zenit/sugerencias/actualizar`: calcula necesidades y sincroniza sugerencias.
+- `POST /api/zenit/cotizaciones`: calcula y guarda una cotización.
+- `GET /api/zenit/cotizaciones`: últimas treinta cotizaciones.
+- `GET /api/zenit/cotizaciones/{id}`: detalle inmutable por folio interno.
+- `POST /api/zenit/cotizaciones/{id}/decision`: aceptar (`aprobada`) o rechazar (`rechazada`) una cotización pendiente.
+- `GET /api/zenit/estado`: incluye `analisis` y `analisis_reabasto` por medicamento.
 
 ## 4. Matriz de Errores Comunes y Soluciones
 

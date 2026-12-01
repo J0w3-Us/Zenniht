@@ -121,3 +121,32 @@ def test_render_presupuesto_preserva_cifras_y_sin_texto_arbitrario():
     texto = renderizar_resultado("consultar_presupuesto_reabasto", resultado, {"A"})
     assert "$116.00" in texto and "2 unidades" in texto
     assert "print" not in texto
+
+
+@pytest.mark.parametrize("pregunta", [
+    "puedes darme un listado de los medicamentos que hay en la base de datos?",
+    "¿Qué productos tenemos registrados en el catálogo?",
+    "Dame los datos de la base de datos",
+])
+def test_consultas_abiertas_de_listado_y_base_de_datos_responden_sin_error(cliente, pregunta):
+    respuesta = cliente.post("/api/zenit/agente/chat", json={"mensaje": pregunta}).json()
+    assert respuesta["respuesta"] != ERROR_OPERACION
+    assert respuesta["respuesta"] != RECHAZO
+    assert "50" in respuesta["respuesta"]
+
+
+def test_tolera_opcionales_nulos_y_limite_alto_del_modelo_local(cliente, monkeypatch):
+    _modelo(monkeypatch, [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "function": {
+                    "name": "listar_productos_por_filtro",
+                    "arguments": {"cuadrante": None, "requiere_refrigeracion": None, "limite": 100},
+                }
+            }],
+        },
+        {"role": "assistant", "content": ""},
+    ])
+    respuesta = cliente.post("/api/zenit/agente/chat", json={"mensaje": "Muestra las medicinas disponibles"}).json()
+    assert "Mostrando 50 de 50" in respuesta["respuesta"]

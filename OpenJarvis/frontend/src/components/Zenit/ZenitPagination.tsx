@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Button } from '../ui/button';
 import './ZenitPagination.css';
 
 export const ZENIT_PAGE_SIZE = 20;
@@ -51,29 +52,31 @@ export function ZenitPagination({
         Mostrando {firstItem} a {lastItem} de {totalItems}
       </span>
       <div className="zenit-pagination-controls">
-        <button
+        <Button
           type="button"
-          className="zenit-pagination-button"
+          variant="outline"
+          size="sm"
           aria-label={`Página anterior de ${label}`}
           disabled={currentPage === 1}
           onClick={() => onPageChange(currentPage - 1)}
         >
-          <ChevronLeft aria-hidden="true" size={16} />
+          <ChevronLeft aria-hidden="true" size={15} />
           Anterior
-        </button>
+        </Button>
         <span className="zenit-pagination-current" aria-current="page">
           Página {currentPage} de {pageCount}
         </span>
-        <button
+        <Button
           type="button"
-          className="zenit-pagination-button"
+          variant="outline"
+          size="sm"
           aria-label={`Página siguiente de ${label}`}
           disabled={currentPage === pageCount}
           onClick={() => onPageChange(currentPage + 1)}
         >
           Siguiente
-          <ChevronRight aria-hidden="true" size={16} />
-        </button>
+          <ChevronRight aria-hidden="true" size={15} />
+        </Button>
       </div>
     </nav>
   );

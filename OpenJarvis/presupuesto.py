@@ -71,6 +71,9 @@ def calcular_presupuesto(
     """Calcula el presupuesto y cotización de reabasto según predicciones y catálogo de precios."""
     db.init_db(db_path)
     conn = db.get_connection(db_path)
+    from inventario_operativo import leer_productos
+    ultima_entrada = conn.execute("SELECT MAX(actualizado_en) FROM productos_operativos").fetchone()[0]
+    usar_operativo = bool(ultima_entrada and (fecha_corte is None or fecha_corte >= ultima_entrada[:10]))
 
     # 1. Determinar fecha de corte
     if not fecha_corte:
@@ -83,6 +86,9 @@ def calcular_presupuesto(
         FROM ventas
         WHERE fecha = ?
     """, (fecha_corte,)).fetchall()
+    if usar_operativo:
+        existencias_rows = list(leer_productos(conn).values())
+        fecha_corte = max(fecha_corte, ultima_entrada[:10])
 
     if not existencias_rows:
         max_fecha = conn.execute("SELECT MAX(fecha) FROM ventas").fetchone()[0]
@@ -119,7 +125,7 @@ def calcular_presupuesto(
         cuadrante = fila["cuadrante_kraljic"]
         existencia = int(fila["existencia"])
         pred = predicciones.get(producto)
-        probabilidad = float(pred["probabilidad"]) if pred else 0.0
+        probabilidad = float(pred["probabilidad"]) if pred and not (usar_operativo and fila.get("operativo")) else 0.0
 
         # Alerta: probabilidad TFT >= 50% o existencia en 0
         en_alerta = probabilidad >= 0.50 or existencia == 0
@@ -145,6 +151,10 @@ def calcular_presupuesto(
             tasa_iva = float(precio_info["tasa_iva_pct"]) if precio_info.get("tasa_iva_pct") is not None else (16.0 if producto in INSUMOS_CON_IVA_16 else 0.0)
             if precio_centavos <= 0:
                 banderas.append("sin_precio")
+            if precio_info.get("origen_precio") == "demostracion_ficticio":
+                banderas.append("precio_ficticio")
+            if precio_info.get("origen_precio") == "capturado_iva_pendiente":
+                banderas.append("iva_por_definir")
 
         # Fórmula empírica de reabasto
         necesidad = max(0.0, (demanda_diaria * cobertura_dias) - existencia - transito)
@@ -233,6 +243,8 @@ def calcular_presupuesto(
         "total_alertas": len(lineas_candidatas),
         "lineas_financiadas": len(financiadas),
         "lineas_no_financiadas": len(no_financiadas),
+        "precios_demostracion": any("precio_ficticio" in p["banderas"] for p in lineas_candidatas),
+        "iva_por_confirmar": any("iva_por_definir" in p["banderas"] for p in lineas_candidatas),
     }
 
     return {

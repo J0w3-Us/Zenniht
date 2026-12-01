@@ -1,0 +1,11 @@
+.zenit-import-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .zenit-import-meta {
+    grid-template-columns: 1fr;
+  }
+}

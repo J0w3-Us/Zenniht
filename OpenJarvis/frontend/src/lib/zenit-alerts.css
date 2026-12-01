@@ -1,0 +1,33 @@
+.zenit-swal-container {
+  z-index: 1000;
+}
+
+.zenit-swal-container .swal2-popup {
+  border: 1px solid oklch(1 0 0 / 12%);
+  border-radius: 16px;
+  background: oklch(0.18 0.016 232) !important;
+  color: oklch(0.96 0.006 220) !important;
+  box-shadow: 0 20px 48px -12px rgb(0 0 0 / 0.7);
+  font-family: 'Geist Variable', system-ui, sans-serif;
+}
+
+.zenit-swal-container .swal2-html-container {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  color: oklch(0.74 0.015 225) !important;
+}
+
+.zenit-swal-container .swal2-confirm {
+  border-radius: 8px !important;
+  padding: 8px 18px !important;
+  background: oklch(0.72 0.145 162) !important;
+  color: oklch(0.14 0.028 165) !important;
+  font-size: 0.84rem !important;
+  font-weight: 600 !important;
+}
+
+.zenit-swal-container .swal2-confirm:focus-visible {
+  outline: 2px solid oklch(0.72 0.145 162);
+  outline-offset: 3px;
+}

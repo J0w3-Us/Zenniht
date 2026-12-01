@@ -16,6 +16,10 @@ const baseProps = {
 };
 
 describe('ZenitChatWorkspace', () => {
+  it('no muestra un acceso al formulario de registro en el chat', () => {
+    const html = renderToStaticMarkup(<ZenitChatWorkspace {...baseProps} messages={[]} agentStatus={null} />);
+    expect(html).not.toContain('Registrar productos por filas');
+  });
   it('muestra la bienvenida tipo chat sin etiquetas de estado de conexión', () => {
     const html = renderToStaticMarkup(
       <ZenitChatWorkspace
@@ -31,7 +35,8 @@ describe('ZenitChatWorkspace', () => {
       />,
     );
 
-    expect(html).toContain('¿Qué revisamos hoy en La Esperanza?');
+    expect(html).toContain('¿Qué revisamos hoy en el inventario?');
+    expect(html).not.toContain('La Esperanza');
     expect(html).toContain('Predecir desabasto a 7 días');
     expect(html).not.toContain('Ollama');
     expect(html).not.toContain('SQLite');
@@ -79,7 +84,26 @@ describe('ZenitChatWorkspace', () => {
     expect(html).toContain('100.0%');
     expect(html).toContain('Cantidad: Por definir');
     expect(html).toContain('Aprobar');
+    expect(html).toContain('Copiar respuesta');
     expect(html).not.toContain('TFT LOCAL');
     expect(html).not.toContain('consultar_sugerencias_pendientes');
+  });
+
+  it('muestra animación de pensamiento y mensajes en cola mientras responde', () => {
+    const html = renderToStaticMarkup(
+      <ZenitChatWorkspace
+        {...baseProps}
+        sending
+        messages={[{ id: 1, role: 'user', content: 'Primera consulta' }]}
+        queuedMessages={[{ id: 2, text: 'Segunda consulta en espera' }]}
+        onRemoveQueuedMessage={vi.fn()}
+        agentStatus={null}
+      />,
+    );
+
+    expect(html).toContain('Pensando');
+    expect(html).toContain('En cola (1)');
+    expect(html).toContain('Segunda consulta en espera');
+    expect(html).toContain('Escribe otro mensaje para ponerlo en cola…');
   });
 });

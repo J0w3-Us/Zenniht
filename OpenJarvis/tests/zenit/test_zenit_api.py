@@ -48,6 +48,20 @@ def test_estado_expone_existencias_del_ultimo_dia_registrado(cliente_api):
     } == existencias_esperadas
 
 
+def test_estado_expone_precio_y_origen_del_catalogo(cliente_api):
+    cliente_api.post("/api/zenit/cargar-local")
+    sin_precios = cliente_api.get("/api/zenit/estado").json()["productos"]
+    assert all(p["precio_compra_centavos"] is None for p in sin_precios)
+    from data.cargar_precios_demo import cargar_precios_demo
+    cargar_precios_demo(zenit_api.DB_PATH)
+    productos = cliente_api.get("/api/zenit/estado").json()["productos"]
+    assert len(productos) == 50
+    assert all(p["precio_compra_centavos"] > 0 for p in productos)
+    assert all(p["origen_precio"] == "demostracion_ficticio" for p in productos)
+    insulina = next(p for p in productos if p["producto"] == "Insulina glargina")
+    assert insulina["precio_compra_centavos"] == 48000
+
+
 def test_tft_real_alimenta_kpis_de_existencias_alertas_y_sugerencias(cliente_api):
     carga = cliente_api.post("/api/zenit/cargar-local")
     assert carga.status_code == 200

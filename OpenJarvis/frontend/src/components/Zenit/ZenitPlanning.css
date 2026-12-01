@@ -1,0 +1,43 @@
+.zenit-quote-fields {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 120px auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.zenit-native-select {
+  height: 36px;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  padding: 0 12px;
+  background-color: color-mix(in oklch, var(--input) 22%, var(--background));
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.875rem;
+  outline: none;
+  transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+.zenit-native-select option {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.zenit-native-select:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 30%, transparent);
+}
+
+.zenit-native-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .zenit-quote-fields {
+    grid-template-columns: minmax(120px, 1fr) 90px auto;
+    gap: 8px;
+  }
+}

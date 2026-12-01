@@ -11,12 +11,13 @@ from datetime import date
 
 RECHAZO = "Solo puedo ayudarte con inventario, ventas, riesgo de desabasto, sugerencias de reabasto y cotizaciones de la farmacia."
 ERROR_OPERACION = "No pude completar esa consulta con los datos de la farmacia. Revisa la información disponible e inténtalo de nuevo."
-AYUDA = "Puedo consultar existencias e historial de ventas, revisar riesgo de desabasto a siete días y preparar cotizaciones de reabasto. ¿Qué necesitas revisar?"
+AYUDA = "Puedo consultar existencias, precios, ventas y entradas; analizar cobertura y riesgo de desabasto; proponer cantidades de compra; preparar y consultar cotizaciones; registrar medicamentos o sumar existencias cuando me lo pidas. ¿Qué necesitas hacer?"
 
 HERRAMIENTAS_PERMITIDAS = frozenset({
     "consultar_resumen_inventario", "consultar_producto", "consultar_historial_ventas",
     "listar_productos_por_filtro", "ejecutar_prediccion_tft",
     "consultar_sugerencias_pendientes", "consultar_presupuesto_reabasto",
+    "analizar_reabasto", "cotizar_productos", "consultar_cotizaciones", "consultar_movimientos_inventario",
 })
 
 
@@ -33,7 +34,7 @@ _PROHIBIDO = re.compile(
     r"|\b(receta\s+medica|diagnostico|diagnosticar|dosis|dosificacion|tratamiento|paciente|sintomas|tomar\s+para|automedicacion)\b",
     re.I | re.S,
 )
-_DOMINIO = re.compile(r"\b(inventario|historial|historico|historica|evolucion|existencias?|stock|ventas?|vendid\w*|medicamentos?|insumos?|productos?|farmacia|desabasto|agot\w*|acabar\w*|terminar\w*|reabast\w*|resurt\w*|sugerencias?|cotiz\w*|presupuest\w*|precios?|costos?|proveedores?|pedidos?|ordenes?|kraljic|riesgos?|alertas?|predic\w*|pronostic\w*|caduc\w*|refriger\w*|cobertura|iva|lotes?|comprar|compras?)\b")
+_DOMINIO = re.compile(r"\b(inventario|base\s+de\s+datos|catalogo|listado|historial|historico|historica|evolucion|existencias?|stock|ventas?|vendid\w*|medicamentos?|medicinas?|insumos?|productos?|articulos?|farmacia|desabasto|agot\w*|acabar\w*|terminar\w*|reabast\w*|resurt\w*|sugerencias?|cotiz\w*|presupuest\w*|precios?|costos?|proveedores?|pedidos?|ordenes?|kraljic|riesgos?|alertas?|predic\w*|pronostic\w*|caduc\w*|refriger\w*|cobertura|movimientos?|entradas?|iva|lotes?|comprar|compras?)\b")
 _CORTO = re.compile(r"^(?:y\s+)?(?:si|no|continua|sigue|todos|todas|muestralos|muestralas|detallalo|explicalo|mas\s+detalle|por\s+que|cuanto\s+cuesta|y\s+ese)[?¿!¡.,\s]*$")
 
 
@@ -85,7 +86,7 @@ def _nombre(valor, catalogo):
 
 def _productos(filas, catalogo, mostrar_riesgo=True):
     lineas = []
-    for p in filas[:50]:
+    for p in filas[:500]:
         texto = f"- {_nombre(p['producto'], catalogo)}"
         if "existencia" in p:
             texto += f": {_numero(p['existencia'])} unidades"
@@ -105,9 +106,45 @@ def renderizar_resultado(nombre, resultado, catalogo, incluir_alertas=False):
     """Solo campos conocidos y valores del dominio; nunca mensajes libres del LLM."""
     if nombre not in HERRAMIENTAS_PERMITIDAS or not isinstance(resultado, dict):
         return ERROR_OPERACION
+    if nombre in {'analizar_reabasto', 'cotizar_productos', 'consultar_cotizaciones', 'consultar_movimientos_inventario'} and resultado.get('error_validacion'):
+        return str(resultado['error_validacion'])[:500]
     if resultado.get("error"):
         return ERROR_OPERACION
     try:
+        if nombre == 'analizar_reabasto':
+            filas = resultado['productos'] if resultado.get('consulta_individual') else [p for p in resultado['productos'] if p['nivel'] in {'agotado', 'critico', 'bajo'}]
+            texto = 'Análisis del inventario actual: cobertura estimada a siete días y compra para cubrir diez días.\n'
+            texto += resultado['nota'] + '\n'
+            for p in filas[:50]:
+                cobertura = f"{_numero(p['dias_cobertura'], 1)} días" if p['dias_cobertura'] is not None else 'sin historial suficiente'
+                cantidad = f"{_numero(p['cantidad_sugerida'])} unidades" if p['cantidad_sugerida'] is not None else 'por definir con más historial'
+                texto += f"\n- {_nombre(p['producto'], catalogo)}: {_numero(p['existencia'])} disponibles; cobertura {cobertura}; compra sugerida {cantidad}."
+            if not filas:
+                texto += '\nNo hay productos con cobertura baja entre los que pueden evaluarse.'
+            texto += f"\nProductos sin historia suficiente de consumo: {_numero(resultado['sin_historial'])}."
+            if any(p['historial_anterior_al_stock'] for p in resultado['productos']):
+                texto += '\nLas entradas son posteriores al historial de ventas: el escenario supone que se mantiene el consumo histórico.'
+            return texto + '\nLas compras requieren aprobación humana; no se emiten pedidos.'
+        if nombre == 'cotizar_productos':
+            texto = f"{resultado.get('folio', 'Cotización sin partidas')} · "
+            if resultado.get('tipo') == 'reabasto':
+                texto += 'Reabasto sugerido. '
+            texto += renderizar_resultado('consultar_presupuesto_reabasto', resultado, catalogo)
+            for p in resultado.get('no_financiadas', [])[:50]:
+                texto += f"\n- {_nombre(p['producto'], catalogo)}: {p['motivo_exclusion']}"
+            if resultado.get('id'):
+                texto += '\nLa cotización quedó pendiente en Sugerencias para que puedas aceptarla o rechazarla.'
+            return texto
+        if nombre == 'consultar_cotizaciones':
+            documentos = resultado['cotizaciones']
+            return 'Cotizaciones guardadas:\n' + ('\n'.join(
+                f"- {d['folio']}: ${_numero(d['resumen']['total_mxn'], 2)} MXN; {_numero(d['resumen']['lineas_financiadas'])} partidas; {_fecha(d['creado_en'][:10])}; { {'pendiente': 'pendiente', 'aprobada': 'aceptada', 'rechazada': 'rechazada'}.get(d.get('estado'), 'pendiente')}."
+                for d in documentos) if documentos else 'Todavía no hay cotizaciones guardadas.')
+        if nombre == 'consultar_movimientos_inventario':
+            filas = resultado['movimientos']
+            return 'Últimas entradas de inventario:\n' + ('\n'.join(
+                f"- {_fecha(p['fecha_utc'][:10])}: {_nombre(p['producto'], catalogo)}, +{_numero(p['cantidad'])}; existencias {_numero(p['existencia_anterior'])} → {_numero(p['existencia_nueva'])}."
+                for p in filas) if filas else 'No hay entradas registradas para esta consulta.')
         if nombre == "consultar_resumen_inventario":
             if not resultado.get("datos_cargados"):
                 return "Carga el historial de inventario antes de realizar la consulta."
@@ -130,10 +167,18 @@ def renderizar_resultado(nombre, resultado, catalogo, incluir_alertas=False):
             if not resultado.get("producto"):
                 return _productos(resultado.get("productos_menor_existencia", []), catalogo)
             texto = (f"{_nombre(resultado['producto'], catalogo)}: {_numero(resultado['existencia_actual'])} unidades "
-                f"al {_fecha(resultado['fecha_ultimo_corte'])}.\n"
-                f"Venta diaria promedio: {_numero(resultado['ventas_promedio_7d'], 2)} unidades en los últimos siete días "
+                f"al {_fecha(resultado['fecha_ultimo_corte'])}.\n")
+            if resultado.get('tiene_historial', True):
+                texto += (f"Venta diaria promedio: {_numero(resultado['ventas_promedio_7d'], 2)} unidades en los últimos siete días "
                 f"y {_numero(resultado['ventas_promedio_30d'], 2)} en los últimos treinta.\n"
                 f"Caducidad registrada: {_fecha(resultado.get('fecha_caducidad'))}.")
+            else:
+                texto += 'Sin historial de ventas para estimar consumo.\n'
+            precio = resultado.get('precio_compra_centavos')
+            texto += f"\nPrecio de compra: ${_numero(precio / 100, 2)} MXN por unidad, antes de IVA." if isinstance(precio, (int, float)) and precio > 0 else '\nSin precio de compra registrado.'
+            analisis = resultado.get('analisis_reabasto') or {}
+            if analisis.get('dias_cobertura') is not None:
+                texto += f"\nCobertura estimada con existencias actuales: {_numero(analisis['dias_cobertura'], 1)} días."
             if resultado.get("probabilidad_tft") is not None:
                 texto += f"\nRiesgo de desabasto a siete días: {_numero(float(resultado['probabilidad_tft']) * 100, 1)}%."
             return texto
@@ -165,13 +210,19 @@ def renderizar_resultado(nombre, resultado, catalogo, incluir_alertas=False):
         if nombre == "consultar_sugerencias_pendientes":
             pendientes = resultado.get("pendientes", [])
             return f"Sugerencias pendientes: {_numero(len(pendientes))}.\n" + "\n".join(
-                f"- {_nombre(p['producto'], catalogo)}: cantidad por definir; requiere aprobación manual."
+                f"- {_nombre(p['producto'], catalogo)}: " + (f"{_numero(p['cantidad_sugerida'])} unidades sugeridas" if p.get('cantidad_sugerida') is not None else 'cantidad por definir') + '; requiere aprobación manual.'
                 for p in pendientes[:50])
         if nombre == "consultar_presupuesto_reabasto":
             resumen = resultado["resumen"]
             filas = resultado.get("financiadas", [])
             texto = (f"Cotización estimada al {_fecha(resumen['fecha_corte'])}: subtotal ${_numero(resumen['subtotal_mxn'], 2)}, "
                 f"IVA ${_numero(resumen['iva_mxn'], 2)} y total ${_numero(resumen['total_mxn'], 2)} MXN.\n")
+            if resumen.get('techo_presupuestal_mxn') is not None:
+                texto += f"Presupuesto máximo: ${_numero(resumen['techo_presupuestal_mxn'], 2)} MXN.\n"
+            if resumen.get("precios_demostracion"):
+                texto += "Precios ficticios de demostración; no corresponden a una oferta de proveedor.\n"
+            if resumen.get("iva_por_confirmar"):
+                texto += "Hay productos nuevos con IVA pendiente de confirmar; los importes no son una cotización fiscal definitiva.\n"
             for p in filas[:50]:
                 precio = p.get("precio_unitario_mxn")
                 if not isinstance(precio, (int, float)) or precio <= 0:

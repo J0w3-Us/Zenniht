@@ -52,6 +52,25 @@ describe('ZenitSuggestionsPage', () => {
     expect(html).toContain('id="zenit-suggestion-64" class="is-highlighted"');
     expect(html).toContain('Mencionada en el chat');
   });
+  it('integra las cotizaciones pendientes al conteo y a las decisiones de Sugerencias', () => {
+    const state = createState();
+    state.cotizaciones_pendientes = [{
+      id: 7, folio: 'ZEN-000007', estado: 'pendiente', tipo: 'productos_solicitados', nota: 'Revisión',
+      resumen: { subtotal_mxn: 100, iva_mxn: 0, total_mxn: 100, precios_demostracion: false,
+        iva_por_confirmar: false, lineas_financiadas: 1, lineas_no_financiadas: 0 },
+      financiadas: [{ producto: 'Insulina glargina', cantidad: 2, precio_unitario_mxn: 50,
+        tasa_iva_pct: 0, subtotal_mxn: 100, iva_mxn: 0, total_mxn: 100, proveedor: null, banderas: [] }],
+      no_financiadas: [],
+    }];
+    const html = renderToStaticMarkup(<ZenitSuggestionsPage state={state} busy={false}
+      approvingOrderId={null} page={1} onPageChange={vi.fn()} onApprove={vi.fn()}
+      onDecideQuote={vi.fn()} quoteReviewMessage="Cotización guardada. Revísala." />);
+    expect(html).toContain('2 sugerencias pendientes');
+    expect(html).toContain('Cotizaciones por revisar (1)');
+    expect(html).toContain('Aceptar cotización ZEN-000007');
+    expect(html).toContain('Rechazar cotización ZEN-000007');
+    expect(html).toContain('Cotización guardada. Revísala.');
+  });
   it('muestra estados de carga y vacío sin declarar válido un dataset ausente', () => {
     const loading = renderToStaticMarkup(
       <ZenitSuggestionsPage
@@ -187,5 +206,48 @@ describe('ZenitSuggestionsPage', () => {
     expect((lastPage.match(/<li/g) ?? [])).toHaveLength(10);
     expect(lastPage).toContain('Mostrando 41 a 50 de 50');
     expect(lastPage).toContain('Producto 50');
+  });
+
+  it('permite rechazar sugerencias individuales y no renderiza la tabla completa del inventario', () => {
+    const onReject = vi.fn();
+    const state = {
+      ...createState(),
+      analisis: {
+        productos: [
+          {
+            producto: 'Insulina glargina',
+            existencia: 0,
+            presentacion: 'caja',
+            demanda_diaria: 5,
+            dias_cobertura: 0,
+            existencia_estimada_7d: 0,
+            cantidad_sugerida: 50,
+            nivel: 'agotado' as const,
+            fecha_ultima_venta: '2026-10-22',
+            fecha_existencia: '2026-11-12',
+            historial_anterior_al_stock: false,
+            motivo: 'Stock agotado',
+          },
+        ],
+        recomendaciones: [],
+        sin_historial: 0,
+        nota: 'Escenario de cobertura',
+      },
+    };
+    const html = renderToStaticMarkup(
+      <ZenitSuggestionsPage
+        state={state}
+        busy={false}
+        approvingOrderId={null}
+        page={1}
+        onPageChange={vi.fn()}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onRefreshPlanning={vi.fn()}
+      />,
+    );
+    expect(html).toContain('Rechazar sugerencia para Insulina glargina');
+    expect(html).toContain('Aprobar sugerencia para Insulina glargina');
+    expect(html).not.toContain('Cobertura y necesidades de compra');
   });
 });

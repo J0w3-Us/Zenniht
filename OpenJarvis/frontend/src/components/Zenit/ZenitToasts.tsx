@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { Button } from '../ui/button';
 
 export interface ZenitToastItem {
   id: number;
@@ -28,25 +29,27 @@ function ZenitToastCard({
       <AlertTriangle aria-hidden="true" size={16} />
       <p>{toast.message}</p>
       {toast.actionLabel && toast.onAction && (
-        <button
+        <Button
           type="button"
-          className="zenit-toast-action"
+          variant="outline"
+          size="xs"
           onClick={() => {
             toast.onAction?.();
             onDismiss(toast.id);
           }}
         >
           {toast.actionLabel}
-        </button>
+        </Button>
       )}
-      <button
+      <Button
         type="button"
-        className="zenit-toast-close"
+        variant="ghost"
+        size="icon-xs"
         aria-label="Cerrar aviso"
         onClick={() => onDismiss(toast.id)}
       >
         <X aria-hidden="true" size={14} />
-      </button>
+      </Button>
     </div>
   );
 }

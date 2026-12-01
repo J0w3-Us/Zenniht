@@ -160,7 +160,7 @@ HERRAMIENTAS_OLLAMA: List[Dict[str, Any]] = [
                     },
                     "limite": {
                         "type": "integer",
-                        "description": "Máximo de productos a devolver (1 a 50). Por defecto 20.",
+                        "description": "Máximo de productos a devolver (1 a 500).",
                     },
                     "ordenar_por": {"type": "string", "enum": ["producto", "existencia_desc", "existencia_asc", "ventas_desc", "ventas_asc"],
                         "description": "Orden solicitado: mayores/menores existencias o ventas. No implica filtrar desabasto."},
@@ -250,6 +250,18 @@ HERRAMIENTAS_OLLAMA: List[Dict[str, Any]] = [
         },
     },
 ]
+
+
+HERRAMIENTAS_OLLAMA.extend([
+    {"type": "function", "function": {"name": nombre, "description": descripcion,
+     "parameters": {"type": "object", "properties": propiedades, "required": requeridos}}}
+    for nombre, descripcion, propiedades, requeridos in [
+        ('analizar_reabasto', 'Analiza cobertura y consumo a 7 días con stock actual. Genera sugerencias con cantidades para cobertura de 10 días. No aprueba compras.', {'producto': {'type': 'string'}}, []),
+        ('cotizar_productos', 'Cotiza y guarda medicamentos con cantidades indicadas, o el reabasto sugerido. Usa la consulta original del usuario.', {'consulta': {'type': 'string'}}, ['consulta']),
+        ('consultar_cotizaciones', 'Consulta las últimas cotizaciones guardadas.', {}, []),
+        ('consultar_movimientos_inventario', 'Consulta las últimas entradas de medicamentos; no es el historial de ventas del punto de venta.', {'producto': {'type': 'string'}}, []),
+    ]
+])
 
 
 def validar_sql_solo_lectura(sql: str) -> str:
@@ -363,8 +375,8 @@ def _buscar_nombre_producto(conn: sqlite3.Connection, consulta: str) -> List[str
     termino = normalizar(consulta.strip())
     if not termino:
         return []
-    filas = conn.execute("SELECT DISTINCT producto FROM ventas ORDER BY producto").fetchall()
-    nombres = [str(fila["producto"]) for fila in filas]
+    from inventario_operativo import leer_productos
+    nombres = sorted(leer_productos(conn))
     exactos = [n for n in nombres if normalizar(n) == termino]
     if exactos:
         return exactos
@@ -520,11 +532,14 @@ def ejecutar_herramienta_local(
         return (
             {
                 "producto": prod,
-                "cuadrante_kraljic": ultimo["cuadrante_kraljic"] if ultimo else None,
-                "requiere_refrigeracion": bool(ultimo["requiere_refrigeracion"]) if ultimo else None,
+                "cuadrante_kraljic": info_estado["cuadrante_kraljic"] if info_estado else None,
+                "requiere_refrigeracion": info_estado.get("requiere_refrigeracion") if info_estado else None,
                 "fecha_caducidad": ultimo["fecha_caducidad"] if ultimo else None,
-                "fecha_ultimo_corte": ultimo["fecha"] if ultimo else None,
-                "existencia_actual": int(ultimo["existencia"]) if ultimo else None,
+                "tiene_historial": ultimo is not None,
+                "fecha_ultimo_corte": estado.get("fecha_existencia"),
+                "existencia_actual": info_estado["existencia"] if info_estado else None,
+                "precio_compra_centavos": info_estado.get('precio_compra_centavos') if info_estado else None,
+                "analisis_reabasto": info_estado.get('analisis_reabasto') if info_estado else None,
                 "ventas_promedio_7d": round(float(stats_7["prom_7d"] or 0.0), 2),
                 "ventas_promedio_30d": round(float(stats_30["prom_30d"] or 0.0), 2),
                 "dias_historicos_en_cero": int(quiebres["dias_quiebre"]) if quiebres else 0,
@@ -542,11 +557,14 @@ def ejecutar_herramienta_local(
         return resultado, False, "SQLITE LOCAL"
 
     if nombre == "listar_productos_por_filtro":
+        from politica_agente import normalizar
         cuadrante = argumentos.get("cuadrante")
+        if cuadrante and normalizar(cuadrante).strip() in {"todos", "todas", "todo", "cualquiera"}:
+            cuadrante = None
         requiere_ref = argumentos.get("requiere_refrigeracion")
         solo_riesgo = bool(argumentos.get("solo_en_riesgo", False))
-        limite = max(1, min(50, int(argumentos.get("limite", 20) or 20)))
-        ordenar_por = argumentos.get("ordenar_por", "producto")
+        limite = max(1, min(500, int(argumentos.get("limite", 500) or 500)))
+        ordenar_por = argumentos.get("ordenar_por") or "producto"
         if ordenar_por not in {"producto", "existencia_desc", "existencia_asc", "ventas_desc", "ventas_asc"}:
             raise ValueError("Orden de productos no válido.")
 
@@ -563,13 +581,16 @@ def ejecutar_herramienta_local(
                 }
                 for r in ref_rows
             }
+            for p in estado["productos"]:
+                if "requiere_refrigeracion" in p:
+                    meta.setdefault(p["producto"], {})["requiere_refrigeracion"] = p["requiere_refrigeracion"]
         finally:
             conn.close()
 
         filtrados = []
         for item in estado["productos"]:
             info = meta.get(str(item["producto"]), {})
-            if cuadrante and str(item["cuadrante_kraljic"]).lower() != str(cuadrante).strip().lower():
+            if cuadrante and normalizar(item["cuadrante_kraljic"]) != normalizar(cuadrante).strip():
                 continue
             if requiere_ref is not None and info.get("requiere_refrigeracion") != bool(requiere_ref):
                 continue
@@ -644,6 +665,29 @@ def ejecutar_herramienta_local(
             "TFT LOCAL",
         )
 
+    if nombre in {'analizar_reabasto', 'cotizar_productos', 'consultar_cotizaciones', 'consultar_movimientos_inventario'}:
+        from planificacion_zenit import actualizar_sugerencias, cotizar_desde_texto, consultar_cotizaciones, consultar_movimientos
+        try:
+            if nombre == 'analizar_reabasto':
+                resultado = actualizar_sugerencias(db_path)
+                if argumentos.get('producto'):
+                    from inventario_operativo import clave
+                    candidatos = [p for p in resultado['productos'] if clave(p['producto']) == clave(argumentos['producto']) or clave(p['producto']).startswith(clave(argumentos['producto']) + ' ')]
+                    if len(candidatos) != 1:
+                        raise ValueError('Indica un medicamento sin ambigüedad para consultar su cobertura.')
+                    resultado['productos'] = candidatos
+                    resultado['recomendaciones'] = [p for p in candidatos if (p['cantidad_sugerida'] or 0) > 0]
+                    resultado['sin_historial'] = sum(p['demanda_diaria'] is None for p in candidatos)
+                    resultado['consulta_individual'] = True
+                return resultado, True, 'COBERTURA Y VENTAS DE PRUEBA'
+            if nombre == 'cotizar_productos':
+                return cotizar_desde_texto(str(argumentos.get('consulta') or ''), db_path), False, 'CATÁLOGO Y COTIZACIONES DE PRUEBA'
+            if nombre == 'consultar_cotizaciones':
+                return {'cotizaciones': consultar_cotizaciones(db_path)}, False, 'COTIZACIONES GUARDADAS'
+            return {'movimientos': consultar_movimientos(db_path, str(argumentos.get('producto') or ''))}, False, 'MOVIMIENTOS DE INVENTARIO'
+        except ValueError as exc:
+            return {'error_validacion': str(exc)}, False, 'VALIDACIÓN DE DATOS'
+
     if nombre == "consultar_sugerencias_pendientes":
         ordenes = db.obtener_ordenes(db_path)
         return (
@@ -658,6 +702,9 @@ def ejecutar_herramienta_local(
         )
 
     if nombre == "consultar_presupuesto_reabasto":
+        if not argumentos.get('fecha_corte'):
+            from planificacion_zenit import cotizar
+            return cotizar(techo_mxn=argumentos.get('techo_mxn'), db_path=db_path), False, 'CATÁLOGO Y COBERTURA DE PRUEBA'
         from presupuesto import calcular_presupuesto
         techo = argumentos.get("techo_mxn")
         fecha = argumentos.get("fecha_corte")
@@ -798,21 +845,43 @@ def ejecutar_chat_agente(
                     raw_args = {}
 
             if nombre_tool not in HERRAMIENTAS_PERMITIDAS or llamadas_ejecutadas >= MAX_TOOL_ROUNDS:
+                if respuestas_verificadas and nombre_tool in HERRAMIENTAS_PERMITIDAS:
+                    break
                 return respuesta_controlada(RECHAZO)
             if not isinstance(raw_args, dict):
                 return respuesta_controlada(ERROR_OPERACION)
             contrato = contratos[nombre_tool]
             propiedades = contrato.get("properties", {})
-            if set(raw_args) - set(propiedades) or not set(contrato.get("required", [])).issubset(raw_args):
+            requeridos = set(contrato.get("required", []))
+            # Limpiar opcionales nulos o vacíos que los modelos locales suelen emitir.
+            raw_args = {
+                k: v for k, v in raw_args.items()
+                if not (k not in requeridos and (v is None or v == ""))
+            }
+            if set(raw_args) - set(propiedades) or not requeridos.issubset(raw_args):
+                if respuestas_verificadas:
+                    break
                 return respuesta_controlada(ERROR_OPERACION)
+            argumentos_limpios: Dict[str, Any] = {}
+            argumento_invalido = False
             for clave, valor in raw_args.items():
                 tipo = propiedades[clave].get("type")
-                valido = ((tipo == "string" and isinstance(valor, str) and len(valor) <= 160)
-                    or (tipo == "integer" and type(valor) is int and 1 <= valor <= (90 if clave == "dias" else 50))
+                if tipo == "integer" and type(valor) is int and 1 <= valor <= 10_000:
+                    tope = 90 if clave == "dias" else (500 if clave == "limite" else 50)
+                    valor = min(tope, valor)
+                valido = ((tipo == "string" and isinstance(valor, str) and len(valor) <= (2000 if clave == 'consulta' else 160))
+                    or (tipo == "integer" and type(valor) is int and 1 <= valor <= (90 if clave == "dias" else (500 if clave == "limite" else 50)))
                     or (tipo == "number" and type(valor) in (int, float) and 0 <= valor <= 1_000_000_000)
                     or (tipo == "boolean" and type(valor) is bool))
                 if not valido or ("enum" in propiedades[clave] and valor not in propiedades[clave]["enum"]):
-                    return respuesta_controlada(ERROR_OPERACION)
+                    argumento_invalido = True
+                    break
+                argumentos_limpios[clave] = valor
+            if argumento_invalido:
+                if respuestas_verificadas:
+                    break
+                return respuesta_controlada(ERROR_OPERACION)
+            raw_args = argumentos_limpios
             for campo_fecha in ("fecha_corte", "fecha_inicio", "fecha_fin"):
                 if not raw_args.get(campo_fecha):
                     continue
@@ -838,7 +907,7 @@ def ejecutar_chat_agente(
                     todas_las_sugerencias = True
                 elif nombre_tool == "consultar_producto" and resultado_tool.get("producto"):
                     productos_mencionados.add(resultado_tool["producto"])
-                for campo in ("productos_en_alerta_tft", "alertas", "productos", "financiadas", "no_financiadas"):
+                for campo in ("productos_en_alerta_tft", "alertas", "productos", "financiadas", "no_financiadas", "recomendaciones"):
                     if campo == "productos" and not raw_args.get("solo_en_riesgo"):
                         continue
                     if campo == "productos_en_alerta_tft" and not pide_alertas:

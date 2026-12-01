@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
+import { Badge } from '../ui/badge';
 import { Input } from '../ui/input';
 import type { ZenitState } from '../../lib/zenit-api';
 import { normalizeProductSearch } from './zenit-product-filters';
+import { hasValidZenitInventory } from '../../lib/zenit-api';
 
 interface ZenitProductSearchProps {
   state: ZenitState | null;
@@ -18,28 +20,35 @@ export function ZenitProductSearch({
   const [query, setQuery] = useState('');
   const matches = useMemo(() => {
     const normalizedQuery = normalizeProductSearch(query.trim());
-    if (!normalizedQuery || !state?.datos_cargados || state.filas !== 4500 || state.productos.length !== 50) {
+    if (!normalizedQuery || !state || !hasValidZenitInventory(state)) {
       return [];
     }
     return state.productos
       .filter((product) => normalizeProductSearch(product.producto).includes(normalizedQuery))
-      .slice(0, 5);
+      .slice(0, 6);
   }, [query, state]);
 
   return (
     <div className="zenit-assistant-search">
-      <label htmlFor="zenit-assistant-product">Consultar un producto</label>
-      <div className="zenit-assistant-searchbox">
-        <Search aria-hidden="true" size={16} />
+      <label htmlFor="zenit-assistant-product" className="sr-only">
+        Consultar un producto
+      </label>
+      <div className="relative flex items-center">
+        <Search
+          aria-hidden="true"
+          size={15}
+          className="pointer-events-none absolute left-3 text-muted-foreground"
+        />
         <Input
           id="zenit-assistant-product"
           type="search"
+          className="pl-9"
           value={query}
           onChange={(event) => {
             setQuery(event.currentTarget.value);
             onProductSelect(null);
           }}
-          placeholder="Nombre del producto"
+          placeholder="Buscar medicamento…"
           disabled={!hasValidDataset}
         />
       </div>
@@ -51,16 +60,21 @@ export function ZenitProductSearch({
               type="button"
               role="option"
               aria-selected={false}
-              onClick={() => onProductSelect(product.producto)}
+              onClick={() => {
+                onProductSelect(product.producto);
+                setQuery('');
+              }}
             >
-              <span>{product.producto}</span>
-              <span>{product.cuadrante_kraljic}</span>
+              <span className="font-medium text-foreground">{product.producto}</span>
+              <Badge variant="secondary" className="text-[11px]">
+                {product.cuadrante_kraljic}
+              </Badge>
             </button>
           )) : (
             <p role="status">
               {hasValidDataset
-                ? 'No se encontró en los 50 productos.'
-                : 'Carga el dataset válido de 4,500 registros para habilitar la búsqueda.'}
+                ? 'No se encontró en el catálogo.'
+                : 'Carga o registra productos para habilitar la búsqueda.'}
             </p>
           )}
         </div>

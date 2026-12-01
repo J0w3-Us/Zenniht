@@ -49,6 +49,29 @@ def init_db(db_path: Optional[Path] = None) -> None:
     """Crea las tablas requeridas si no existen."""
     conn = get_connection(db_path)
     with conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS productos_operativos (
+                producto TEXT PRIMARY KEY, nombre_clave TEXT NOT NULL UNIQUE,
+                presentacion TEXT NOT NULL, existencia INTEGER NOT NULL CHECK(existencia >= 0),
+                requiere_refrigeracion INTEGER NOT NULL,
+                cuadrante_kraljic TEXT NOT NULL DEFAULT 'Sin clasificar',
+                actualizado_en TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS importaciones_inventario (
+                id TEXT PRIMARY KEY, huella TEXT NOT NULL UNIQUE, referencia TEXT NOT NULL,
+                filas_json TEXT NOT NULL, estado TEXT NOT NULL DEFAULT 'borrador',
+                resultado_json TEXT, creado_en TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS movimientos_inventario (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, importacion_id TEXT NOT NULL,
+                producto TEXT NOT NULL, cantidad INTEGER NOT NULL CHECK(cantidad > 0),
+                existencia_anterior INTEGER NOT NULL, existencia_nueva INTEGER NOT NULL,
+                usuario TEXT NOT NULL, fecha_utc TEXT NOT NULL,
+                UNIQUE(importacion_id, producto)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS referencia_importacion_aplicada
+                ON importaciones_inventario(referencia) WHERE referencia <> '' AND estado = 'aplicado';
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS predicciones_historico (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,7 +136,8 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 banda_max_centavos INTEGER,
                 vigencia_desde TEXT,
                 vigencia_hasta TEXT,
-                proveedor_id TEXT
+                proveedor_id TEXT,
+                origen_precio TEXT NOT NULL DEFAULT 'capturado'
             );
         """)
         conn.execute("""
@@ -129,6 +153,9 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        columnas_precios = {c["name"] for c in conn.execute("PRAGMA table_info(catalogo_precios)")}
+        if "origen_precio" not in columnas_precios:
+            conn.execute("ALTER TABLE catalogo_precios ADD COLUMN origen_precio TEXT NOT NULL DEFAULT 'capturado'")
         columnas_ordenes = conn.execute("PRAGMA table_info(ordenes)").fetchall()
         cantidad = next(c for c in columnas_ordenes if c["name"] == "cantidad_sugerida")
         if cantidad["notnull"]:
@@ -156,6 +183,18 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 FROM ordenes_anteriores;
             """)
             conn.execute("DROP TABLE ordenes_anteriores")
+        columnas = {c['name'] for c in conn.execute('PRAGMA table_info(ordenes)')}
+        for nombre, tipo in [('origen', "TEXT NOT NULL DEFAULT 'tft'"), ('revision', 'TEXT'), ('motivo', 'TEXT')]:
+            if nombre not in columnas:
+                conn.execute(f'ALTER TABLE ordenes ADD COLUMN {nombre} {tipo}')
+        conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS orden_revision ON ordenes(producto, revision) WHERE revision IS NOT NULL')
+        conn.execute('''CREATE TABLE IF NOT EXISTS cotizaciones_zenit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, huella TEXT UNIQUE NOT NULL,
+            documento_json TEXT NOT NULL, creado_en TEXT NOT NULL)''')
+        columnas = {c['name'] for c in conn.execute('PRAGMA table_info(cotizaciones_zenit)')}
+        for nombre, tipo in [('estado', "TEXT NOT NULL DEFAULT 'pendiente'"), ('resuelto_en', 'TEXT')]:
+            if nombre not in columnas:
+                conn.execute(f'ALTER TABLE cotizaciones_zenit ADD COLUMN {nombre} {tipo}')
     conn.close()
 
 
@@ -291,6 +330,8 @@ def guardar_predicciones(
         # Crear órdenes sugeridas pendientes para productos en desabasto
         for p in predicciones:
             if float(p["probabilidad"]) >= 0.50:
+                if conn.execute('SELECT 1 FROM productos_operativos WHERE producto=?', (p['producto'],)).fetchone():
+                    continue
                 existente = conn.execute(
                     "SELECT id FROM ordenes WHERE producto = ? AND fecha_corte = ?",
                     (p["producto"], fecha_corte)
@@ -356,6 +397,21 @@ def aprobar_orden(orden_id: int, db_path: Optional[Path] = None) -> bool:
         res = conn.execute("""
             UPDATE ordenes
             SET estado = 'aprobada', aprobado_en = CURRENT_TIMESTAMP
+            WHERE id = ? AND estado = 'pendiente';
+        """, (orden_id,))
+        afectados = res.rowcount
+    conn.close()
+    return afectados > 0
+
+
+def descartar_orden(orden_id: int, db_path: Optional[Path] = None) -> bool:
+    """Rechaza/descarta una orden sugerida pendiente."""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    with conn:
+        res = conn.execute("""
+            UPDATE ordenes
+            SET estado = 'descartada'
             WHERE id = ? AND estado = 'pendiente';
         """, (orden_id,))
         afectados = res.rowcount

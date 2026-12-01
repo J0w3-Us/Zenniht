@@ -17,6 +17,21 @@ function createProducts(): ZenitProduct[] {
 }
 
 describe('InventoryTable', () => {
+  it('muestra precios de compra en MXN y distingue los precios ausentes', () => {
+    const products = createProducts();
+    products[0].precio_compra_centavos = 48000;
+    products[0].origen_precio = 'demostracion_ficticio';
+    products[1].precio_compra_centavos = 2215;
+    products[1].origen_precio = 'capturado';
+    const html = renderToStaticMarkup(<InventoryTable products={products} stockDate={null}
+      approvingOrderId={null} actionsDisabled={false} onApprove={vi.fn()} />);
+    expect(html).toContain('Precio unitario (MXN)');
+    expect(html).toContain('Compra · antes de IVA');
+    expect(html).toContain('$480.00');
+    expect(html).toContain('$22.15');
+    expect(html).not.toContain('Ficticio');
+    expect((html.match(/>Sin precio</g) ?? [])).toHaveLength(48);
+  });
   it.each(['descartada', 'pospuesta', 'emitida', 'recibida', 'recibida_parcial', 'obsoleta'] as const)(
     'no permite aprobar una orden %s recibida del nuevo backend', (estado) => {
       const products = createProducts();
